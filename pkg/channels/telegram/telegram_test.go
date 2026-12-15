@@ -1769,3 +1769,27 @@ func testMediaGroupMessage(mediaGroupID string) telego.Message {
 		MediaGroupID: mediaGroupID,
 	}
 }
+
+func TestLocalTelegramDownloadsWithSameNameStayIndependent(t *testing.T) {
+	ch := &TelegramChannel{}
+	download := func(body string) string {
+		t.Helper()
+		path := filepath.Join(t.TempDir(), "file_0.oga")
+		require.NoError(t, os.WriteFile(path, []byte(body), 0o600))
+		copyPath := ch.downloadFileWithInfo(&telego.File{FilePath: path}, ".ogg")
+		require.NotEmpty(t, copyPath)
+		t.Cleanup(func() { _ = os.Remove(copyPath) })
+		assert.Equal(t, ".oga", filepath.Ext(copyPath))
+		return copyPath
+	}
+	first := download("first")
+	second := download("second")
+	assert.NotEqual(t, first, second)
+	data, err := os.ReadFile(first)
+	require.NoError(t, err)
+	assert.Equal(t, "first", string(data))
+	require.NoError(t, os.Remove(first))
+	data, err = os.ReadFile(second)
+	require.NoError(t, err)
+	assert.Equal(t, "second", string(data))
+}

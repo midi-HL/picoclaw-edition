@@ -1643,6 +1643,31 @@ func (c *TelegramChannel) downloadPhoto(ctx context.Context, fileID string) stri
 	return c.downloadFileWithInfo(file, ".jpg")
 }
 
+// Copy each local Bot API file to a private, independently disposable path.
+// Different chats or downloads may have identical source basenames.
+func copyTelegramLocalFile(path string) (string, error) {
+	src, err := os.Open(path)
+	if err != nil {
+		return "", err
+	}
+	defer src.Close()
+
+	dir := filepath.Join(os.TempDir(), "picoclaw_telegram")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return "", err
+	}
+	dst, err := os.CreateTemp(dir, "download-*"+filepath.Ext(path))
+	if err != nil {
+		return "", err
+	}
+	_, copyErr := io.Copy(dst, src)
+	if err := errors.Join(copyErr, dst.Close()); err != nil {
+		_ = os.Remove(dst.Name())
+		return "", err
+	}
+	return dst.Name(), nil
+}
+
 func (c *TelegramChannel) downloadFileWithInfo(file *telego.File, ext string) string {
 	if file.FilePath == "" {
 		return ""
@@ -1656,17 +1681,13 @@ func (c *TelegramChannel) downloadFileWithInfo(file *telego.File, ext string) st
 	// Fix: try reading directly from the local filesystem first.
 	if strings.HasPrefix(filePath, "/") || strings.Contains(filePath, ":\\") {
 		if _, err := os.Stat(filePath); err == nil {
-			logger.DebugCF("telegram", "Local file path detected, reading directly", map[string]any{"path": filePath})
-			tmpDir := filepath.Join(os.TempDir(), "picoclaw_telegram")
-			_ = os.MkdirAll(tmpDir, 0o700)
-			tmpFile := filepath.Join(tmpDir, filepath.Base(filePath))
-			if data, readErr := os.ReadFile(filePath); readErr == nil {
-				if writeErr := os.WriteFile(tmpFile, data, 0o600); writeErr == nil {
-					return tmpFile
-				}
+			path, err := copyTelegramLocalFile(filePath)
+			if err != nil {
+				// Local Bot API paths can include the bot token.
+				logger.WarnC("telegram", "Failed to copy local Bot API file")
+				return ""
 			}
-			logger.WarnCF("telegram", "Local file path exists but could not be read", map[string]any{"path": filePath})
-			return ""
+			return path
 		}
 		// File does not exist locally — extract relative path for HTTP download.
 		// Local paths look like /root/telegram-bot-api/{TOKEN}/voice/file_0.oga
@@ -1685,7 +1706,6 @@ func (c *TelegramChannel) downloadFileWithInfo(file *telego.File, ext string) st
 	}
 
 	url := c.bot.FileDownloadURL(filePath)
-	logger.DebugCF("telegram", "File URL", map[string]any{"url": url})
 
 	filename := filePath + ext
 	return utils.DownloadFile(url, filename, utils.DownloadOptions{
