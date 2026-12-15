@@ -175,10 +175,11 @@ func (m *asrTaskManager) get(key string) (*asrTaskState, bool) {
 	return st, ok
 }
 
-func (m *asrTaskManager) finish(key string) {
+func (m *asrTaskManager) finish(key string, task *asrTaskState) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if m.active == key {
+	// A retry may already own this key when the old worker returns.
+	if m.active == key && m.tasks[key] == task {
 		m.active = ""
 	}
 }
@@ -474,7 +475,7 @@ func (h *Handler) handleLocalASRInstall(w http.ResponseWriter, r *http.Request) 
 	}
 
 	go func() {
-		defer tasks.finish("binary")
+		defer tasks.finish("binary", st)
 		if err := h.installSherpaBinary(url, prefix, st); err != nil {
 			st.mu.Lock()
 			st.stage = "error"
@@ -518,7 +519,7 @@ func (h *Handler) handleLocalASRDownloadModel(w http.ResponseWriter, r *http.Req
 	}
 
 	go func() {
-		defer tasks.finish(key)
+		defer tasks.finish(key, st)
 		if err := h.installModel(spec, st); err != nil {
 			st.mu.Lock()
 			st.stage = "error"
@@ -594,7 +595,7 @@ func (h *Handler) handleLocalASRDownloadCustom(w http.ResponseWriter, r *http.Re
 	}
 
 	go func() {
-		defer tasks.finish(key)
+		defer tasks.finish(key, st)
 		if err := h.installCustomModel(rawURL, name, req.ModelType, st); err != nil {
 			st.mu.Lock()
 			st.stage = "error"

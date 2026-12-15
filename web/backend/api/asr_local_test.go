@@ -45,3 +45,31 @@ func TestHumanBytes(t *testing.T) {
 		}
 	}
 }
+
+func TestASRRetryKeepsExclusiveAccess(t *testing.T) {
+	const key = "model:example"
+	tasks := newASRTaskManager()
+	first, ok := tasks.begin(key)
+	if !ok {
+		t.Fatal("first task was rejected")
+	}
+	// A client may observe the terminal state and retry before the first
+	// worker runs its deferred cleanup.
+	first.set("error", "retry", 0)
+	retry, ok := tasks.begin(key)
+	if !ok || first == retry {
+		t.Fatal("expected a new task for the retry")
+	}
+	tasks.finish(key, first)
+	if _, ok := tasks.begin("binary"); ok {
+		t.Fatal("cleanup of the previous attempt released the running retry")
+	}
+	if current, ok := tasks.get(key); !ok || current != retry {
+		t.Fatal("progress no longer refers to the retry")
+	}
+	retry.set("done", "", 100)
+	tasks.finish(key, retry)
+	if _, ok := tasks.begin("binary"); !ok {
+		t.Fatal("next task was rejected after completion")
+	}
+}
