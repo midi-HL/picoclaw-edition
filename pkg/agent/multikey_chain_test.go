@@ -52,10 +52,22 @@ func TestMultiKeyRotation_EndToEnd_CandidatesFromConfig(t *testing.T) {
 		fallbacks,
 	)
 
-	if len(candidates) < 3 {
-		t.Fatalf("expected >=3 candidates from 3 api_keys, got %d (fallbacks=%v); "+
+	if len(candidates) != 3 {
+		t.Fatalf("expected 3 candidates from 3 api_keys, got %d (fallbacks=%v); "+
 			"with a single candidate rotateCandidates early-returns and key_rotation is a no-op",
 			len(candidates), fallbacks)
+	}
+
+	cfg.Agents.Defaults.ImageModel = "rotest"
+	cfg.Agents.Defaults.ImageModelFallbacks = []string{"openai/vision-backup"}
+	image := resolveModelCandidates(cfg, "openai", "rotest", resolveImageFallbacks(cfg, &cfg.Agents.Defaults))
+	if len(image) != 4 || image[3].Model != "vision-backup" || image[3].Rotate {
+		t.Fatalf("expected three vision keys followed by a fixed fallback, got %v", image)
+	}
+	for i, c := range candidates {
+		if !image[i].Rotate || image[i].StableKey() != c.StableKey() {
+			t.Fatalf("unexpected image key slot %d", i)
+		}
 	}
 
 	// Every candidate must carry the rotation flag so the chain actually rotates.

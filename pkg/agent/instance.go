@@ -259,7 +259,7 @@ func NewAgentInstance(
 		cfg,
 		defaults.Provider,
 		defaults.ImageModel,
-		defaults.ImageModelFallbacks,
+		resolveImageFallbacks(cfg, defaults),
 	)
 	videoCandidates := resolveModelCandidates(
 		cfg,
@@ -629,6 +629,31 @@ func resolveAgentModel(
 		return strings.TrimSpace(agentCfg.Model.Primary)
 	}
 	return defaults.GetModelName()
+}
+
+// Use the image model's own generated key slots even when the caller
+// specified additional vision providers. Do not inherit chat-only fallbacks.
+func resolveImageFallbacks(cfg *config.Config, defaults *config.AgentDefaults) []string {
+	name := strings.TrimSpace(defaults.ImageModel)
+	if name == "" || cfg == nil {
+		return defaults.ImageModelFallbacks
+	}
+	for _, mc := range cfg.ModelList {
+		if mc == nil || mc.IsVirtual() || strings.TrimSpace(mc.ModelName) != name {
+			continue
+		}
+		if !mc.KeyRotation || len(mc.APIKeys) < 2 {
+			continue
+		}
+		var keys []string
+		for _, fb := range mc.Fallbacks {
+			if strings.HasPrefix(fb, name+"__key_") {
+				keys = append(keys, fb)
+			}
+		}
+		return append(keys, defaults.ImageModelFallbacks...)
+	}
+	return defaults.ImageModelFallbacks
 }
 
 // resolveAgentFallbacks resolves the fallback models for an agent.

@@ -9,6 +9,7 @@ import (
 
 	"github.com/sipeed/picoclaw/pkg/audio/asr"
 	"github.com/sipeed/picoclaw/pkg/bus"
+	"github.com/sipeed/picoclaw/pkg/config"
 	"github.com/sipeed/picoclaw/pkg/media"
 )
 
@@ -96,4 +97,35 @@ func (c *countingTranscriber) Name() string { return "counting" }
 func (c *countingTranscriber) Transcribe(_ context.Context, _ string) (*asr.TranscriptionResponse, error) {
 	c.calls++
 	return &asr.TranscriptionResponse{Text: "x"}, nil
+}
+
+func TestTranscribeQuotedAudioThenVoice(t *testing.T) {
+	store := media.NewFileMediaStore()
+	dir := t.TempDir()
+	register := func(name, source string) string {
+		t.Helper()
+		path := filepath.Join(dir, name)
+		if err := os.WriteFile(path, []byte("audio"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		ref, err := store.Store(path, media.MediaMeta{Filename: name, Source: source}, "scope")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return ref
+	}
+	song := register("song.mp3", media.SourceTelegramAudio)
+	voice := register("voice.ogg", media.SourceTelegramVoice)
+	al := &AgentLoop{mediaStore: store, cfg: &config.Config{}}
+	music := bus.InboundMessage{Content: "[audio]", Media: []string{song}}
+	if got, hadAudio := al.transcribeAudioInMessage(context.Background(), music); hadAudio || got.Content != music.Content {
+		t.Errorf("unexpected ASR notice for a music file: %q", got.Content)
+	}
+	tr := &countingTranscriber{}
+	al.transcriber = tr
+	mixed := bus.InboundMessage{Content: "[quoted message]: [audio]\n[voice]", Media: []string{song, voice}}
+	got, hadAudio := al.transcribeAudioInMessage(context.Background(), mixed)
+	if !hadAudio || tr.calls != 1 || got.Content != "[quoted message]: [audio]\n[语音转写] x" || len(got.Media) != 1 || got.Media[0] != song {
+		t.Fatalf("voice transcript attached to wrong media: %q %v, calls=%d", got.Content, got.Media, tr.calls)
+	}
 }

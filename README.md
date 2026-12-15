@@ -147,10 +147,10 @@ User sends video
 
 ## 5. Audio Data URL Encoding
 
-**Problem:** Audio from user messages was not encoded as data URLs for the model.
+User audio is represented by a transcript or a local path. Tool results can still supply inline audio to a multimodal model.
 
 **Changes:**
-- `pkg/agent/agent_media.go` — `resolveMediaRefs` now encodes audio and video as data URLs for both user messages and tool results.
+- `pkg/agent/agent_media.go` — `resolveMediaRefs` encodes tool audio and current-turn video as data URLs.
 - `pkg/agent/prompt_turn.go` — `toolImageFollowUpPromptMessage` detects video data URLs and updates the synthetic user message text accordingly.
 
 ---
@@ -296,7 +296,7 @@ therefore invisible to the model (it only saw a path), so it could not react to 
   telling the model that this is a **Telegram sticker / custom emoji pack**, *not* a
   photo the user uploaded.
 - `pkg/agent/agent_media.go` — `resolveMediaRefs` inlines **sticker** media (and
-  user audio/video) as `data:...;base64,` URLs for the current turn, using the MIME
+  user video) as `data:...;base64,` URLs for the current turn, using the MIME
   detected from the file's magic bytes. Regular user images keep the upstream
   behaviour (path tag only + on-demand `load_image`), so large photos are never
   re-sent inline.
@@ -404,8 +404,7 @@ that this prefix is a system annotation the model must not imitate in its replie
 
 ### Non-omni models receiving audio/video
 
-Telegram voice notes and videos are inlined as `data:audio/...` / `data:video/...`
-for the current turn. A model without audio/video support rejects them.
+Telegram voice notes use speech recognition when available. Videos and audio returned by tools can reach the model as inline media.
 
 Fallback (`pkg/agent/pipeline_llm.go`): when the model reports unsupported media
 **and the turn's media is audio/video only**, the turn is retried once with the
@@ -485,6 +484,8 @@ existing configurations keep working unchanged.
   skipped and the next one is used.
 - `key_rotation` and `provider_rotation` are independent: only the candidates
   that opted in are rotated, the rest keep their positions.
+- Text and vision requests advance separate rotation counters. An image model
+  with key rotation enabled tries its extra keys before explicit vision fallbacks.
 
 ### Verifying it works
 
@@ -511,7 +512,7 @@ upload.
 1. The composer sends non-image files as base64 `data:` URLs in a `files` array
    (images keep using `media` so they are inlined as multimodal input).
 2. `pkg/channels/pico` validates them, writes them under
-   `<picoclaw-home>/workspace/uploads/<message-id>/`, and appends
+   `<workspace>/uploads/<message-id>-<unique-suffix>/`, and appends
    `[file:/abs/path]` tags to the message.
 3. The model reads them with the existing `read_file` tool.
 
@@ -521,7 +522,8 @@ files outside the workspace would be unreadable by `read_file`. Writing into
 
 **Limits & safety:**
 
-- Max 10 MB per file (frontend) and `max_media_size` on the backend.
+- The frontend allows 10 MB per file. The backend applies `max_media_size` to decoded bytes.
+- Repeated filenames and retried messages keep distinct files. Failed batches are cleaned up.
 - Filenames are sanitised: separators and `..` are replaced, so a crafted name
   cannot escape the uploads directory.
 - Files are persisted **only after** the sender passes the allowlist check, so an
@@ -625,7 +627,7 @@ The test card keeps the result on screen instead of flashing a toast:
 ### Which Telegram messages are transcribed
 
 Only **voice messages** (the hold-to-talk recording) are transcribed
-automatically. An **audio file** (an uploaded `.mp3`/`.m4a`) is left alone —
+automatically, including in quoted replies. An **audio file** (an uploaded `.mp3`/`.m4a`) is left alone —
 the user shared a track or recording, not a spoken message, so it is passed to
 the model as a normal attachment instead of being run through ASR.
 

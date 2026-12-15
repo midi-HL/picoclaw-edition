@@ -86,9 +86,16 @@ func (t *Transcriber) Transcribe(ctx context.Context, audioFilePath string) (*as
 		return nil, fmt.Errorf("local asr: audio file not found: %w", err)
 	}
 
+	// The configured budget covers conversion and recognition together.
+	ctx, cancel := context.WithTimeout(ctx, t.timeout)
+	defer cancel()
+
 	// sherpa-onnx only reads RIFF/WAV; convert Ogg/Opus (Telegram voice) first.
 	wavPath, cleanup, err := ensureWAV(ctx, audioFilePath)
 	if err != nil {
+		if ctx.Err() != nil {
+			return nil, fmt.Errorf("local asr: audio conversion: %w", ctx.Err())
+		}
 		return nil, err
 	}
 	defer cleanup()
@@ -97,9 +104,6 @@ func (t *Transcriber) Transcribe(ctx context.Context, audioFilePath string) (*as
 	if err != nil {
 		return nil, err
 	}
-
-	ctx, cancel := context.WithTimeout(ctx, t.timeout)
-	defer cancel()
 
 	cmd := exec.CommandContext(ctx, t.binaryPath, args...)
 	cmd.Dir = t.modelDir
@@ -124,8 +128,8 @@ func (t *Transcriber) Transcribe(ctx context.Context, audioFilePath string) (*as
 
 	start := time.Now()
 	if runErr := cmd.Run(); runErr != nil {
-		if ctx.Err() == context.DeadlineExceeded {
-			return nil, fmt.Errorf("local asr: transcription timed out after %s", t.timeout)
+		if ctx.Err() != nil {
+			return nil, fmt.Errorf("local asr: transcription: %w", ctx.Err())
 		}
 		return nil, fmt.Errorf("local asr: sherpa-onnx failed: %w", runErr)
 	}
@@ -222,13 +226,16 @@ func parseJSONText(stdout string) (string, error) {
 			continue
 		}
 		var obj struct {
-			Text string `json:"text"`
+			Text *string `json:"text"`
 		}
-		if err := json.Unmarshal([]byte(line), &obj); err != nil {
+		if err := json.Unmarshal([]byte(line), &obj); err != nil || obj.Text == nil {
 			continue
 		}
-		text = obj.Text
+		text = *obj.Text
 		found = true
+	}
+	if err := scanner.Err(); err != nil {
+		return "", fmt.Errorf("local asr: reading sherpa-onnx output: %w", err)
 	}
 	if !found {
 		return "", fmt.Errorf("local asr: no transcription result in sherpa-onnx output")

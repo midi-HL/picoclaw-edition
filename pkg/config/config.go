@@ -763,9 +763,9 @@ type DevicesConfig struct {
 }
 
 type VoiceConfig struct {
-	ModelName         string         `json:"model_name,omitempty"         env:"PICOCLAW_VOICE_MODEL_NAME"`
-	EchoTranscription bool           `json:"echo_transcription"           env:"PICOCLAW_VOICE_ECHO_TRANSCRIPTION"`
-	ElevenLabsAPIKey  string         `json:"elevenlabs_api_key,omitempty" env:"PICOCLAW_VOICE_ELEVENLABS_API_KEY"`
+	ModelName         string           `json:"model_name,omitempty"         env:"PICOCLAW_VOICE_MODEL_NAME"`
+	EchoTranscription bool             `json:"echo_transcription"           env:"PICOCLAW_VOICE_ECHO_TRANSCRIPTION"`
+	ElevenLabsAPIKey  string           `json:"elevenlabs_api_key,omitempty" env:"PICOCLAW_VOICE_ELEVENLABS_API_KEY"`
 	MimoConfig        *VoiceMimoConfig `json:"mimo_config,omitempty"`
 
 	// ASRSource selects where transcription comes from: "cloud" (default, the
@@ -1880,70 +1880,22 @@ func expandMultiKeyModels(models []*ModelConfig) []*ModelConfig {
 		// Multiple keys: expand
 		originalName := m.ModelName
 
-		// Create entries for additional keys (key_1, key_2, ...)
-		var fallbackNames []string
+		// Copy the model so virtual keys inherit the complete configuration,
+		// including Enabled and future per-model options. Only the primary
+		// retains the complete key list and the fallbacks for persistence.
+		fallbackNames := make([]string, 0, len(keys)-1)
 		for i := 1; i < len(keys); i++ {
-			suffix := fmt.Sprintf("__key_%d", i)
-			expandedName := originalName + suffix
-
-			// Create a copy for the additional key
-			additionalEntry := &ModelConfig{
-				ModelName:           expandedName,
-				Provider:            m.Provider,
-				Model:               m.Model,
-				APIBase:             m.APIBase,
-				APIKeys:             SimpleSecureStrings(keys[i]),
-				Proxy:               m.Proxy,
-				AuthMethod:          m.AuthMethod,
-				ConnectMode:         m.ConnectMode,
-				Workspace:           m.Workspace,
-				RPM:                 m.RPM,
-				MaxTokensField:      m.MaxTokensField,
-				RequestTimeout:      m.RequestTimeout,
-				ThinkingLevel:       m.ThinkingLevel,
-				ToolSchemaTransform: m.ToolSchemaTransform,
-				Streaming:           m.Streaming,
-				ExtraBody:           m.ExtraBody,
-				CustomHeaders:       m.CustomHeaders,
-				UserAgent:           m.UserAgent,
-				KeyRotation:         m.KeyRotation,
-				ProviderRotation:    m.ProviderRotation,
-				isVirtual:           true,
-			}
-			expanded = append(expanded, additionalEntry)
-			fallbackNames = append(fallbackNames, expandedName)
+			additional := *m
+			additional.ModelName = fmt.Sprintf("%s__key_%d", originalName, i)
+			additional.APIKeys = SimpleSecureStrings(keys[i])
+			additional.Fallbacks = nil
+			additional.isVirtual = true
+			expanded = append(expanded, &additional)
+			fallbackNames = append(fallbackNames, additional.ModelName)
 		}
 
-		// Create the primary entry with first key and fallbacks
-		primaryEntry := &ModelConfig{
-			ModelName:           originalName,
-			Provider:            m.Provider,
-			Model:               m.Model,
-			APIBase:             m.APIBase,
-			Proxy:               m.Proxy,
-			AuthMethod:          m.AuthMethod,
-			ConnectMode:         m.ConnectMode,
-			Workspace:           m.Workspace,
-			RPM:                 m.RPM,
-			MaxTokensField:      m.MaxTokensField,
-			RequestTimeout:      m.RequestTimeout,
-			ThinkingLevel:       m.ThinkingLevel,
-			ToolSchemaTransform: m.ToolSchemaTransform,
-			Streaming:           m.Streaming,
-			ExtraBody:           m.ExtraBody,
-			CustomHeaders:       m.CustomHeaders,
-			UserAgent:           m.UserAgent,
-			// Keep the FULL key list on the primary entry.
-			//
-			// The virtual "__key_N" entries exist only in memory to give the
-			// rotation engine distinct candidates; they are stripped on save. If
-			// the primary kept just keys[0], the remaining keys would be lost the
-			// moment the config is written, and a reload could no longer rebuild
-			// them — silently disabling rotation.
-			APIKeys:             SimpleSecureStrings(keys...),
-			KeyRotation:         m.KeyRotation,
-			ProviderRotation:    m.ProviderRotation,
-		}
+		primaryEntry := *m
+		primaryEntry.APIKeys = SimpleSecureStrings(keys...)
 
 		// Prepend the generated key entries to the user's own fallbacks.
 		//
@@ -1957,7 +1909,7 @@ func expandMultiKeyModels(models []*ModelConfig) []*ModelConfig {
 		merged = append(merged, userFallbacks...)
 		primaryEntry.Fallbacks = merged
 
-		expanded = append(expanded, primaryEntry)
+		expanded = append(expanded, &primaryEntry)
 	}
 
 	return expanded

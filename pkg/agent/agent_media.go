@@ -7,7 +7,6 @@
 package agent
 
 import (
-	"bytes"
 	"encoding/base64"
 	"io"
 	"os"
@@ -26,7 +25,7 @@ import (
 // like [image:/path/to/file] (path tags have no space after the colon).
 var (
 	imagePlaceholderRegex = regexp.MustCompile(`\[image(:\s+[^\]]*)?\]`)
-	audioPlaceholderRegex = regexp.MustCompile(`\[audio(:\s+[^\]]*)?\]`)
+	voicePlaceholderRegex = regexp.MustCompile(`\[voice(:\s+[^\]]*)?\]`)
 	videoPlaceholderRegex = regexp.MustCompile(`\[video(:\s+[^\]]*)?\]`)
 	filePlaceholderRegex  = regexp.MustCompile(`\[file(:\s+[^\]]*)?\]`)
 )
@@ -146,7 +145,7 @@ func resolveMediaRefs(
 				}
 			}
 
-			// For user messages in the current turn: inline audio/video (and
+			// For user messages in the current turn: inline video (and
 			// stickers) as data URLs so multimodal models can process them
 			// directly. Regular user images are intentionally left as path tags
 			// only — the model loads them on demand via load_image, which avoids
@@ -216,7 +215,7 @@ func encodeImageToDataURL(localPath, mime string, info os.FileInfo, maxSize int)
 
 	prefix := "data:" + mime + ";base64,"
 	encodedLen := base64.StdEncoding.EncodedLen(int(info.Size()))
-	var buf bytes.Buffer
+	var buf strings.Builder
 	buf.Grow(len(prefix) + encodedLen)
 	buf.WriteString(prefix)
 
@@ -328,7 +327,7 @@ func injectPathTags(content string, tags []string) string {
 		case strings.HasPrefix(tag, "[image:"):
 			pattern = imagePlaceholderRegex
 		case strings.HasPrefix(tag, "[audio:"):
-			pattern = audioPlaceholderRegex
+			pattern = audioAnnotationRe
 		case strings.HasPrefix(tag, "[video:"):
 			pattern = videoPlaceholderRegex
 		case strings.HasPrefix(tag, "[file:"):

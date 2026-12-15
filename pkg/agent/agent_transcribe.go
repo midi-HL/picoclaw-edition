@@ -26,7 +26,7 @@ func (al *AgentLoop) transcribeAudioInMessage(ctx context.Context, msg bus.Inbou
 		hasAudio := false
 		for _, ref := range msg.Media {
 			if _, meta, err := al.mediaStore.ResolveWithMeta(ref); err == nil {
-				if utils.IsAudioFile(meta.Filename, meta.ContentType) {
+				if meta.Source != media.SourceTelegramAudio && utils.IsAudioFile(meta.Filename, meta.ContentType) {
 					hasAudio = true
 					break
 				}
@@ -54,6 +54,9 @@ func (al *AgentLoop) transcribeAudioInMessage(ctx context.Context, msg bus.Inbou
 	// Transcribe each audio media ref in order.
 	var transcriptions []string
 	var keptMedia []string
+	// Telegram uses [voice] for speech and [audio] for music, including
+	// quoted messages. Other channels may use either marker for speech.
+	annotation := voicePlaceholderRegex
 	for _, ref := range msg.Media {
 		path, meta, err := al.mediaStore.ResolveWithMeta(ref)
 		if err != nil {
@@ -75,6 +78,9 @@ func (al *AgentLoop) transcribeAudioInMessage(ctx context.Context, msg bus.Inbou
 			keptMedia = append(keptMedia, ref)
 			continue
 		}
+		if meta.Source != media.SourceTelegramVoice {
+			annotation = audioAnnotationRe
+		}
 		result, err := al.transcriber.Transcribe(ctx, path)
 		if err != nil {
 			logger.WarnCF("voice", "Transcription failed", map[string]any{"ref": ref, "error": err})
@@ -93,7 +99,7 @@ func (al *AgentLoop) transcribeAudioInMessage(ctx context.Context, msg bus.Inbou
 
 	// Replace audio annotations sequentially with transcriptions.
 	idx := 0
-	newContent := audioAnnotationRe.ReplaceAllStringFunc(msg.Content, func(match string) string {
+	newContent := annotation.ReplaceAllStringFunc(msg.Content, func(match string) string {
 		if idx >= len(transcriptions) {
 			return match
 		}

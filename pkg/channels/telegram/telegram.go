@@ -353,7 +353,6 @@ func (c *TelegramChannel) Send(ctx context.Context, msg bus.OutboundMessage) ([]
 		c.dismissTrackedToolFeedbackMessage(ctx, trackedChatID, trackedMsgID)
 	}
 
-
 	return messageIDs, nil
 }
 
@@ -430,8 +429,8 @@ func sendStickerToChat(ctx context.Context, bot *telego.Bot, chatID int64, threa
 				strings.Contains(lowErr, "invalid file") ||
 				strings.Contains(lowErr, "file reference")
 			logger.WarnCF("telegram", "file_id send failed, falling back to local upload", map[string]any{
-				"sticker_id": item.ID,
-				"error":      err.Error(),
+				"sticker_id":  item.ID,
+				"error":       err.Error(),
 				"bad_file_id": badFileID,
 			})
 			if badFileID {
@@ -1288,12 +1287,12 @@ func (c *TelegramChannel) handleMessages(ctx context.Context, messages []*telego
 	if message.ReplyToMessage != nil {
 		quotedMedia := quotedTelegramMediaRefs(
 			message.ReplyToMessage,
-			func(fileID, ext, filename string) string {
+			func(fileID, ext, filename, source string) string {
 				localPath := c.downloadFile(ctx, fileID, ext)
 				if localPath == "" {
 					return ""
 				}
-				return storeMedia(localPath, filename)
+				return storeMedia(localPath, filename, source)
 			},
 		)
 		if len(quotedMedia) > 0 {
@@ -1622,7 +1621,7 @@ func telegramQuotedContent(message *telego.Message) string {
 
 func quotedTelegramMediaRefs(
 	message *telego.Message,
-	resolve func(fileID, ext, filename string) string,
+	resolve func(fileID, ext, filename, source string) string,
 ) []string {
 	if message == nil || resolve == nil {
 		return nil
@@ -1630,12 +1629,12 @@ func quotedTelegramMediaRefs(
 
 	var refs []string
 	if message.Voice != nil {
-		if ref := resolve(message.Voice.FileID, ".ogg", "voice.ogg"); ref != "" {
+		if ref := resolve(message.Voice.FileID, ".ogg", "voice.ogg", media.SourceTelegramVoice); ref != "" {
 			refs = append(refs, ref)
 		}
 	}
 	if message.Audio != nil {
-		if ref := resolve(message.Audio.FileID, ".mp3", "audio.mp3"); ref != "" {
+		if ref := resolve(message.Audio.FileID, ".mp3", "audio.mp3", media.SourceTelegramAudio); ref != "" {
 			refs = append(refs, ref)
 		}
 	}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"mime"
 	"net/http"
@@ -95,9 +96,9 @@ func (pc *picoConn) close() {
 // It serves as the reference implementation for all optional capability interfaces.
 type PicoChannel struct {
 	*channels.BaseChannel
-	bc                 *config.Channel
-	config             *config.PicoSettings
-	maxMediaSize       int
+	bc           *config.Channel
+	config       *config.PicoSettings
+	maxMediaSize int
 	// workspaceDir is the agent workspace where inbound file attachments are
 	// stored so read_file can access them. Empty falls back to
 	// <picoclaw-home>/workspace.
@@ -148,9 +149,9 @@ func NewPicoChannel(
 	}
 
 	ch := &PicoChannel{
-		BaseChannel: base,
-		bc:          bc,
-		config:      cfg,
+		BaseChannel:  base,
+		bc:           bc,
+		config:       cfg,
 		maxMediaSize: maxMediaSize,
 		upgrader: websocket.Upgrader{
 			CheckOrigin:     checkOrigin,
@@ -1342,10 +1343,22 @@ func (c *PicoChannel) persistInboundFiles(payload map[string]any, messageID stri
 	if base == "" {
 		base = filepath.Join(config.GetHome(), "workspace")
 	}
-	dir := filepath.Join(base, "uploads", dirName)
-	if err := os.MkdirAll(dir, 0o700); err != nil {
+	uploads := filepath.Join(base, "uploads")
+	if err := os.MkdirAll(uploads, 0o700); err != nil {
 		return nil, fmt.Errorf("failed to create upload dir: %w", err)
 	}
+	// IDs can be reused on retries or across clients. Give each batch its
+	// own directory so a failed batch never affects an earlier upload.
+	dir, err := os.MkdirTemp(uploads, dirName+"-")
+	if err != nil {
+		return nil, fmt.Errorf("failed to create message dir: %w", err)
+	}
+	complete := false
+	defer func() {
+		if !complete {
+			_ = os.RemoveAll(dir)
+		}
+	}()
 
 	maxSize := c.maxMediaSize
 	if maxSize <= 0 {
@@ -1377,12 +1390,12 @@ func (c *PicoChannel) persistInboundFiles(payload map[string]any, messageID stri
 			filename = fmt.Sprintf("file-%d%s", i+1, extensionForMIME(mimeType))
 		}
 		safeName := sanitizeFileComponent(filepath.Base(filename))
-		if safeName == "" {
+		if safeName == "" || safeName == "." {
 			safeName = fmt.Sprintf("file-%d", i+1)
 		}
 
-		dst := filepath.Join(dir, safeName)
-		if err := os.WriteFile(dst, decoded, 0o600); err != nil {
+		dst, err := writeAttachment(dir, safeName, decoded)
+		if err != nil {
 			return nil, fmt.Errorf("files[%d]: failed to write: %w", i, err)
 		}
 		tags = append(tags, "[file:"+dst+"]")
@@ -1393,7 +1406,22 @@ func (c *PicoChannel) persistInboundFiles(payload map[string]any, messageID stri
 		})
 	}
 
+	complete = true
 	return tags, nil
+}
+
+func writeAttachment(dir, name string, data []byte) (string, error) {
+	f, err := os.OpenFile(filepath.Join(dir, name), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if errors.Is(err, os.ErrExist) {
+		// Different original names may also be identical after sanitization.
+		ext := filepath.Ext(name)
+		f, err = os.CreateTemp(dir, strings.TrimSuffix(name, ext)+"-*"+ext)
+	}
+	if err != nil {
+		return "", err
+	}
+	_, writeErr := f.Write(data)
+	return f.Name(), errors.Join(writeErr, f.Close())
 }
 
 // decodeAnyDataURL parses a base64 data URL of any MIME type and enforces a size
@@ -1412,12 +1440,15 @@ func decodeAnyDataURL(dataURL string, maxSize int) (string, []byte, error) {
 	}
 
 	data = strings.TrimSpace(data)
-	if base64.StdEncoding.DecodedLen(len(data)) > maxSize {
+	if len(data) > base64.StdEncoding.EncodedLen(maxSize) {
 		return "", nil, fmt.Errorf("file exceeds %d byte limit", maxSize)
 	}
 	decoded, err := base64.StdEncoding.DecodeString(data)
 	if err != nil {
 		return "", nil, fmt.Errorf("invalid base64 data")
+	}
+	if len(decoded) > maxSize {
+		return "", nil, fmt.Errorf("file exceeds %d byte limit", maxSize)
 	}
 	return mimeType, decoded, nil
 }
@@ -1609,11 +1640,15 @@ func validateInlineImageDataURL(mediaURL string, maxSize int) error {
 	if maxSize <= 0 {
 		maxSize = config.DefaultMaxMediaSize
 	}
-	if base64.StdEncoding.DecodedLen(len(data)) > maxSize {
+	if len(data) > base64.StdEncoding.EncodedLen(maxSize) {
 		return fmt.Errorf("image exceeds %d byte limit", maxSize)
 	}
-	if _, err := base64.StdEncoding.DecodeString(data); err != nil {
+	decoded, err := base64.StdEncoding.DecodeString(data)
+	if err != nil {
 		return fmt.Errorf("invalid base64 image data")
+	}
+	if len(decoded) > maxSize {
+		return fmt.Errorf("image exceeds %d byte limit", maxSize)
 	}
 
 	return nil

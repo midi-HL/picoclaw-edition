@@ -84,7 +84,7 @@ export function ASRPage() {
   const [customName, setCustomName] = useState("")
   const [customType, setCustomType] = useState("")
   const [customProgress, setCustomProgress] = useState<ProgressState>(IDLE)
-  const pollTimers = useRef<Record<string, number>>({})
+  const downloads = useRef(new Map<string, AbortController>())
 
   const refresh = useCallback(async () => {
     try {
@@ -105,68 +105,89 @@ export function ASRPage() {
 
   useEffect(() => {
     void refresh()
-    return () => {
-      Object.values(pollTimers.current).forEach((id) => window.clearInterval(id))
-    }
   }, [refresh])
 
-  const poll = useCallback(
-    (task: string, onUpdate: (p: ProgressState) => void) => {
-      const existing = pollTimers.current[task]
-      if (existing) window.clearInterval(existing)
+  useEffect(() => {
+    const active = downloads.current
+    return () => {
+      active.forEach((controller) => controller.abort())
+      active.clear()
+    }
+  }, [])
 
-      const id = window.setInterval(async () => {
+  // Wait for the server to allocate the task. A guessed task name can
+  // return idle or a previous download's result while the POST is in flight.
+  const startDownload = async (
+    slot: string,
+    endpoint: string,
+    onUpdate: (p: ProgressState) => void,
+    body?: Record<string, string>,
+  ) => {
+    const active = downloads.current
+    if (active.has(slot)) return
+    const controller = new AbortController()
+    active.set(slot, controller)
+    const { signal } = controller
+    onUpdate({ stage: "downloading", message: t("asr.preparing") })
+    try {
+      const res = await fetch(`/api/asr/local/${endpoint}`, {
+        method: "POST",
+        headers: body ? { "Content-Type": "application/json" } : undefined,
+        body: JSON.stringify(body),
+        signal,
+      })
+      if (!res.ok) throw new Error(await res.text())
+      const { task, name } = await res.json()
+      if (signal.aborted) return
+      if (!task) throw new Error(t("asr.failed"))
+      if (name && slot === "custom") setCustomName(name)
+
+      const url = `/api/asr/local/progress?task=${encodeURIComponent(task)}`
+      while (!signal.aborted) {
+        await new Promise((resolve) => window.setTimeout(resolve, 800))
+        if (signal.aborted) return
+        let progress: ProgressState
         try {
-          const p: ProgressState = await fetch(
-            `/api/asr/local/progress?task=${encodeURIComponent(task)}`,
-          ).then((r) => r.json())
-          onUpdate(p)
-          if (p.stage === "done" || p.stage === "error" || p.stage === "idle") {
-            window.clearInterval(id)
-            delete pollTimers.current[task]
-            if (p.stage === "done") {
-              toast.success(t("asr.completed"))
-              void refresh()
-            } else if (p.stage === "error") {
-              toast.error(p.error || t("asr.failed"))
-            }
-          }
+          const response = await fetch(url, { signal })
+          if (!response.ok) continue
+          progress = await response.json()
         } catch {
-          // keep polling; transient network errors are fine
+          // Retry transient network failures without overlapping polls.
+          continue
         }
-      }, 800)
-      pollTimers.current[task] = id
-    },
-    [refresh, t],
-  )
-
-  const installBinary = async () => {
-    setInstallProgress({ stage: "downloading", message: t("asr.preparing") })
-    poll("binary", setInstallProgress)
-    const res = await fetch("/api/asr/local/install", { method: "POST" })
-    if (!res.ok) {
-      const msg = await res.text()
-      toast.error(msg || t("asr.failed"))
-      setInstallProgress({ stage: "error", error: msg })
+        if (signal.aborted) return
+        onUpdate(progress)
+        if (progress.stage === "done") {
+          toast.success(t("asr.completed"))
+          void refresh()
+          return
+        }
+        if (progress.stage === "error") {
+          toast.error(progress.error || t("asr.failed"))
+          return
+        }
+        if (progress.stage === "idle") return
+      }
+    } catch (err) {
+      if (signal.aborted) return
+      const message = (err instanceof Error && err.message) || t("asr.failed")
+      toast.error(message)
+      onUpdate({ stage: "error", error: message })
+    } finally {
+      if (active.get(slot) === controller) active.delete(slot)
     }
   }
 
-  const downloadModel = async (id: string) => {
-    setModelProgress((p) => ({ ...p, [id]: { stage: "downloading" } }))
-    poll(`model:${id}`, (prog) =>
-      setModelProgress((p) => ({ ...p, [id]: prog })),
+  const installBinary = () =>
+    startDownload("binary", "install", setInstallProgress)
+
+  const downloadModel = (id: string) =>
+    startDownload(
+      `model:${id}`,
+      "download-model",
+      (prog) => setModelProgress((p) => ({ ...p, [id]: prog })),
+      { model_id: id },
     )
-    const res = await fetch("/api/asr/local/download-model", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ model_id: id }),
-    })
-    if (!res.ok) {
-      const msg = await res.text()
-      toast.error(msg || t("asr.failed"))
-      setModelProgress((p) => ({ ...p, [id]: { stage: "error", error: msg } }))
-    }
-  }
 
   const enableModel = async (id: string, enabled: boolean) => {
     const res = await fetch("/api/asr/local/enable", {
@@ -199,26 +220,11 @@ export function ASRPage() {
   const downloadCustom = async () => {
     const url = customUrl.trim()
     if (!url) return
-    setCustomProgress({ stage: "downloading", message: t("asr.preparing") })
-    poll("custom:" + (customName.trim() || "model"), setCustomProgress)
-    const res = await fetch("/api/asr/local/download-custom", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        url,
-        name: customName.trim(),
-        model_type: customType,
-      }),
+    await startDownload("custom", "download-custom", setCustomProgress, {
+      url,
+      name: customName.trim(),
+      model_type: customType,
     })
-    if (!res.ok) {
-      toast.error(await res.text())
-      setCustomProgress({ stage: "error" })
-      return
-    }
-    const data = await res.json()
-    if (data.name) setCustomName(data.name)
-    // Re-poll with the real task key returned by the server.
-    poll(data.task, setCustomProgress)
   }
 
   const removeRuntime = async (force = false) => {

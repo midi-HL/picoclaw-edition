@@ -198,12 +198,18 @@ func TestExpandMultiKeyModels_PreservesOtherFields(t *testing.T) {
 		ThinkingLevel:       "high",
 		ToolSchemaTransform: "simple",
 		Streaming:           ModelStreamingConfig{Enabled: true},
+		Enabled:             true,
 	}
 	modelCfg.APIKeys = SimpleSecureStrings("key0", "key1") // Use internal field for multi-key testing
 	models := []*ModelConfig{modelCfg}
 
 	result := expandMultiKeyModels(models)
 
+	for _, entry := range result {
+		if !entry.Enabled {
+			t.Errorf("lost enabled flag on %s", entry.ModelName)
+		}
+	}
 	// Check primary entry preserves all fields
 	primary := result[1]
 	if primary.APIBase != "https://api.example.com" {
@@ -425,11 +431,11 @@ func TestExpandMultiKey_IsIdempotent(t *testing.T) {
 
 	first := expandMultiKeyModels(models)
 	// Simulate the loader feeding the persisted primary back in.
-	reloaded := []*ModelConfig{first[0]}
+	reloaded := []*ModelConfig{first[len(first)-1]}
 	second := expandMultiKeyModels(reloaded)
 
-	if len(first[0].Fallbacks) != len(second[0].Fallbacks) {
+	if len(second) != 3 || len(second[2].Fallbacks) != 2 {
 		t.Fatalf("fallbacks grew on reload: %v -> %v",
-			first[0].Fallbacks, second[0].Fallbacks)
+			first[2].Fallbacks, second[len(second)-1].Fallbacks)
 	}
 }

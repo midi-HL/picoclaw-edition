@@ -1482,11 +1482,14 @@ func TestQuotedTelegramMediaRefs_ResolvesQuotedAudioInOrder(t *testing.T) {
 	}
 
 	var calls []string
-	refs := quotedTelegramMediaRefs(msg, func(fileID, ext, filename string) string {
+	var sources []string
+	refs := quotedTelegramMediaRefs(msg, func(fileID, ext, filename, source string) string {
+		sources = append(sources, source)
 		calls = append(calls, fileID+"|"+ext+"|"+filename)
 		return "ref://" + filename
 	})
 
+	assert.Equal(t, []string{media.SourceTelegramVoice, media.SourceTelegramAudio}, sources)
 	assert.Equal(
 		t,
 		[]string{"voice-file|.ogg|voice.ogg", "audio-file|.mp3|audio.mp3"},

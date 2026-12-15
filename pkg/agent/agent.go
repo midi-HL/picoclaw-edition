@@ -501,7 +501,8 @@ func (al *AgentLoop) ReloadProviderAndConfig(
 
 // SetReloadFunc sets the callback function for triggering config reload.
 
-var audioAnnotationRe = regexp.MustCompile(`\[(voice|audio)(?::[^\]]*)?\]`)
+// Match channel placeholders but preserve resolved [audio:/path] tags.
+var audioAnnotationRe = regexp.MustCompile(`\[(voice|audio)(?::\s+[^\]]*)?\]`)
 
 // transcribeAudioInMessage resolves audio media refs, transcribes them, and
 // replaces audio annotations in msg.Content with the transcribed text.

@@ -14,7 +14,8 @@ type FallbackChain struct {
 	rl       *RateLimiterRegistry
 	// rotation drives round-robin selection. It is only advanced when at least
 	// one candidate opts in via Rotate, so existing configurations are unaffected.
-	rotation atomic.Uint64
+	rotation      atomic.Uint64
+	imageRotation atomic.Uint64
 }
 
 // FallbackCandidate represents one model/provider to try.
@@ -42,6 +43,9 @@ type FallbackCandidate struct {
 // provider_rotation be independent: key candidates and provider candidates can
 // opt in separately without dragging the other group along.
 func rotateCandidates(candidates []FallbackCandidate, offset uint64) []FallbackCandidate {
+	if offset == 0 {
+		return candidates
+	}
 	idx := make([]int, 0, len(candidates))
 	for i, c := range candidates {
 		if c.Rotate {
@@ -49,7 +53,7 @@ func rotateCandidates(candidates []FallbackCandidate, offset uint64) []FallbackC
 		}
 	}
 	n := len(idx)
-	if n <= 1 || offset == 0 {
+	if n <= 1 || offset%uint64(n) == 0 {
 		return candidates
 	}
 
@@ -196,6 +200,10 @@ func (fc *FallbackChain) ExecuteCandidate(
 		return nil, fmt.Errorf("fallback: no candidates configured")
 	}
 
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+
 	// Round-robin: when any candidate opted into rotation, advance a shared
 	// counter and start from a different candidate each request. Candidates that
 	// did not opt in are untouched (anyRotating is false), preserving the
@@ -210,8 +218,8 @@ func (fc *FallbackChain) ExecuteCandidate(
 
 	for i, candidate := range candidates {
 		// Check context before each attempt.
-		if ctx.Err() == context.Canceled {
-			return nil, context.Canceled
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return nil, ctxErr
 		}
 
 		// Check cooldown per stable candidate identity, not just provider/model.
@@ -275,15 +283,15 @@ func (fc *FallbackChain) ExecuteCandidate(
 			return result, nil
 		}
 
-		// Context cancellation: abort immediately, no fallback.
-		if ctx.Err() == context.Canceled {
+		// Parent cancellation or deadline: skip fallback and cooldown.
+		if ctxErr := ctx.Err(); ctxErr != nil {
 			result.Attempts = append(result.Attempts, FallbackAttempt{
 				Provider: candidate.Provider,
 				Model:    candidate.Model,
 				Error:    err,
 				Duration: elapsed,
 			})
-			return nil, context.Canceled
+			return nil, ctxErr
 		}
 
 		// Classify the error.
@@ -360,14 +368,22 @@ func (fc *FallbackChain) ExecuteImageCandidate(
 	if len(candidates) == 0 {
 		return nil, fmt.Errorf("image fallback: no candidates configured")
 	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	// Vision requests use a separate sequence so interleaved text requests
+	// cannot cause a two-key vision chain to always start on the same key.
+	if anyRotating(candidates) {
+		candidates = rotateCandidates(candidates, fc.imageRotation.Add(1)-1)
+	}
 
 	result := &FallbackResult{
 		Attempts: make([]FallbackAttempt, 0, len(candidates)),
 	}
 
 	for i, candidate := range candidates {
-		if ctx.Err() == context.Canceled {
-			return nil, context.Canceled
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return nil, ctxErr
 		}
 
 		// Enforce per-candidate rate limit before calling the provider.
@@ -410,14 +426,14 @@ func (fc *FallbackChain) ExecuteImageCandidate(
 			return result, nil
 		}
 
-		if ctx.Err() == context.Canceled {
+		if ctxErr := ctx.Err(); ctxErr != nil {
 			result.Attempts = append(result.Attempts, FallbackAttempt{
 				Provider: candidate.Provider,
 				Model:    candidate.Model,
 				Error:    err,
 				Duration: elapsed,
 			})
-			return nil, context.Canceled
+			return nil, ctxErr
 		}
 
 		// Image dimension/size errors are non-retriable.

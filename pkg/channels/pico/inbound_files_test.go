@@ -9,7 +9,7 @@ import (
 )
 
 func TestPersistInboundFiles_NoFilesIsNoop(t *testing.T) {
-	c := &PicoChannel{}
+	c := &PicoChannel{workspaceDir: filepath.Join(t.TempDir(), "workspace")}
 	tags, err := c.persistInboundFiles(map[string]any{"content": "hi"}, "msg-1")
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
@@ -20,7 +20,7 @@ func TestPersistInboundFiles_NoFilesIsNoop(t *testing.T) {
 }
 
 func TestPersistInboundFiles_WritesFileAndReturnsTag(t *testing.T) {
-	c := &PicoChannel{}
+	c := &PicoChannel{workspaceDir: filepath.Join(t.TempDir(), "workspace")}
 	payload := base64.StdEncoding.EncodeToString([]byte("hello pdf"))
 	dataURL := "data:application/pdf;base64," + payload
 
@@ -37,7 +37,6 @@ func TestPersistInboundFiles_WritesFileAndReturnsTag(t *testing.T) {
 	}
 
 	path := strings.TrimSuffix(strings.TrimPrefix(tags[0], "[file:"), "]")
-	defer os.RemoveAll(filepath.Dir(path))
 
 	got, err := os.ReadFile(path)
 	if err != nil {
@@ -57,7 +56,7 @@ func TestPersistInboundFiles_WritesFileAndReturnsTag(t *testing.T) {
 }
 
 func TestPersistInboundFiles_RejectsImages(t *testing.T) {
-	c := &PicoChannel{}
+	c := &PicoChannel{workspaceDir: filepath.Join(t.TempDir(), "workspace")}
 	dataURL := "data:image/png;base64," + base64.StdEncoding.EncodeToString([]byte("x"))
 	_, err := c.persistInboundFiles(map[string]any{
 		"files": []any{map[string]any{"filename": "a.png", "data": dataURL}},
@@ -68,7 +67,7 @@ func TestPersistInboundFiles_RejectsImages(t *testing.T) {
 }
 
 func TestPersistInboundFiles_RejectsMalformed(t *testing.T) {
-	c := &PicoChannel{}
+	c := &PicoChannel{workspaceDir: filepath.Join(t.TempDir(), "workspace")}
 	if _, err := c.persistInboundFiles(map[string]any{
 		"files": []any{map[string]any{"filename": "x.txt", "data": "not-a-data-url"}},
 	}, "msg-test-3"); err == nil {
@@ -111,7 +110,7 @@ func TestHandleMessageSend_FileOnlyIsNotRejected(t *testing.T) {
 // workspace is configured somewhere other than <picoclaw-home>/workspace.
 func TestPersistInboundFiles_UsesConfiguredWorkspace(t *testing.T) {
 	custom := t.TempDir()
-	c := &PicoChannel{}
+	c := &PicoChannel{workspaceDir: filepath.Join(t.TempDir(), "workspace")}
 	c.SetWorkspaceDir(custom)
 
 	dataURL := "data:text/plain;base64," + base64.StdEncoding.EncodeToString([]byte("x"))
@@ -131,5 +130,62 @@ func TestPersistInboundFiles_UsesConfiguredWorkspace(t *testing.T) {
 	rel, err := filepath.Rel(absCustom, absPath)
 	if err != nil || strings.HasPrefix(rel, "..") {
 		t.Fatalf("file %s not under configured workspace %s", absPath, absCustom)
+	}
+}
+
+func TestPersistInboundFilesKeepsRepeatedNamesAndIDs(t *testing.T) {
+	c := &PicoChannel{workspaceDir: t.TempDir()}
+	all := map[string]string{}
+	for _, body := range []string{"first", "second"} {
+		files := []any{}
+		for i, name := range []string{"报告.txt", "笔记.txt", "报告.txt"} {
+			data := body + string(rune('a'+i))
+			files = append(files, map[string]any{"filename": name, "data": "data:text/plain;base64," + base64.StdEncoding.EncodeToString([]byte(data))})
+		}
+		tags, err := c.persistInboundFiles(map[string]any{"files": files}, "id")
+		if err != nil || len(tags) != 3 {
+			t.Fatalf("tags = %v, err = %v", tags, err)
+		}
+		for i, tag := range tags {
+			path := strings.TrimSuffix(strings.TrimPrefix(tag, "[file:"), "]")
+			if _, ok := all[path]; ok {
+				t.Fatalf("duplicate attachment path %q", path)
+			}
+			all[path] = body + string(rune('a'+i))
+		}
+	}
+	for path, want := range all {
+		got, err := os.ReadFile(path)
+		if err != nil || string(got) != want || filepath.Ext(path) != ".txt" {
+			t.Fatalf("%s: got %q, %v, want %q", path, got, err, want)
+		}
+	}
+}
+
+func TestPersistInboundFilesCleansFailedBatch(t *testing.T) {
+	c := &PicoChannel{workspaceDir: t.TempDir()}
+	_, err := c.persistInboundFiles(map[string]any{"files": []any{
+		map[string]any{"filename": "report.pdf", "data": "data:application/pdf;base64,YQ=="},
+		map[string]any{"data": "wrong"},
+	}}, "msg")
+	if err == nil {
+		t.Fatal("accepted malformed file")
+	}
+	entries, err := os.ReadDir(filepath.Join(c.workspaceDir, "uploads"))
+	if err != nil || len(entries) != 0 {
+		t.Fatalf("partial upload: %v %v", entries, err)
+	}
+}
+
+func TestMediaSizeUsesDecodedBytes(t *testing.T) {
+	for size := 1; size <= 4; size++ {
+		for limit := 1; limit <= 4; limit++ {
+			body := base64.StdEncoding.EncodeToString(make([]byte, size))
+			_, _, fileErr := decodeAnyDataURL("data:text/plain;base64,"+body, limit)
+			imageErr := validateInlineImageDataURL("data:image/png;base64,"+body, limit)
+			if (fileErr != nil) != (size > limit) || (imageErr != nil) != (size > limit) {
+				t.Errorf("%d bytes with limit %d: file=%v image=%v", size, limit, fileErr, imageErr)
+			}
+		}
 	}
 }

@@ -140,3 +140,45 @@ func TestRotation_ThreeKeys_RoundRobinKeys(t *testing.T) {
 		}
 	}
 }
+
+func TestImageAndChatRotateIndependently(t *testing.T) {
+	fc := NewFallbackChain(NewCooldownTracker(), nil)
+	candidates := []FallbackCandidate{{Model: "a", Rotate: true}, {Model: "b", Rotate: true}}
+	run := func(_ context.Context, c FallbackCandidate) (*LLMResponse, error) {
+		return &LLMResponse{Content: c.Model}, nil
+	}
+	for _, want := range []string{"a", "b", "a"} {
+		chat, err := fc.ExecuteCandidate(context.Background(), candidates, run)
+		if err != nil || chat.Model != want {
+			t.Fatalf("chat got %v, %v; want %q", chat, err, want)
+		}
+		image, err := fc.ExecuteImageCandidate(context.Background(), candidates, run)
+		if err != nil || image.Model != want {
+			t.Fatalf("image got %v, %v; want %q", image, err, want)
+		}
+	}
+}
+
+func TestFallbackExpiredContextDoesNotConsumeRotation(t *testing.T) {
+	fc := NewFallbackChain(NewCooldownTracker(), nil)
+	candidates := []FallbackCandidate{{Model: "a", Rotate: true}, {Model: "b", Rotate: true}}
+	ctx, cancel := context.WithTimeout(context.Background(), 0)
+	defer cancel()
+	run := func(ctx context.Context, _, _ string) (*LLMResponse, error) {
+		if ctx.Err() != nil {
+			t.Fatal("attempt after deadline")
+		}
+		return &LLMResponse{}, nil
+	}
+	type runner = func(context.Context, string, string) (*LLMResponse, error)
+	type executeFunc func(context.Context, []FallbackCandidate, runner) (*FallbackResult, error)
+	for _, execute := range []executeFunc{fc.Execute, fc.ExecuteImage} {
+		if _, err := execute(ctx, candidates, run); !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("expected deadline, got %v", err)
+		}
+		res, err := execute(context.Background(), candidates, run)
+		if err != nil || res.Model != "a" {
+			t.Fatalf("expected first candidate after timeout, got %v %v", res, err)
+		}
+	}
+}

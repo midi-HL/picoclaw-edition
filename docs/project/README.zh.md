@@ -156,11 +156,11 @@ openai_compat.Provider.buildRequestBody()
 
 ## 5. 音频 Data URL 编码
 
-**问题：** 用户消息中的音频未被编码为 data URL。
+用户音频以转写文本或本地路径传给模型。工具返回的音频仍可供多模态模型直接处理。
 
 **修改内容：**
 
-- `pkg/agent/agent_media.go` — `resolveMediaRefs` 现在为用户消息和工具结果中的音频/视频编码为 data URL。
+- `pkg/agent/agent_media.go` — `resolveMediaRefs` 将工具返回的音频和当前轮视频编码为 data URL。
 - `pkg/agent/prompt_turn.go` — `toolImageFollowUpPromptMessage` 检测视频 data URL 并相应更新合成用户消息文本。
 
 ---
@@ -302,7 +302,7 @@ make build-all
 **修复：**
 
 - `pkg/channels/telegram/telegram.go` —— 下载贴纸（动画/视频贴纸降级为其静态 `.jpg` 缩略图；普通贴纸用 `.webp`），并**以专用来源标记**（`media.SourceTelegramSticker`）注册进媒体存储。消息文本附带明确的系统提示，告知模型这是一张 **Telegram 贴纸 / 自定义表情包**，*不是*用户上传的照片。
-- `pkg/agent/agent_media.go` —— `resolveMediaRefs` 在**当前轮**把**贴纸**媒体（以及用户语音/视频）内联为 `data:...;base64,` URL，MIME 取自文件 magic bytes。普通用户图片保持上游行为（仅路径标签 + 按需 `load_image`），因此大图不会被重复内联发送。
+- `pkg/agent/agent_media.go` —— `resolveMediaRefs` 在**当前轮**把**贴纸**媒体（以及用户视频）内联为 `data:...;base64,` URL，MIME 取自文件 magic bytes。普通用户图片保持上游行为（仅路径标签 + 按需 `load_image`），因此大图不会被重复内联发送。
 - 健壮性 —— 媒体引用会被**持久化进会话历史**，所以内联 base64 绝不能存进历史（否则每轮都会重发、越来越臃肿）。贴纸以小的引用存储、仅在发送时内联；此外 `resolveMediaRefs` 会丢弃**历史轮次**中的内联 `data:` 引用，可自动修复被旧版本污染的会话。
 
 ### 发送方向 —— AI 发贴纸
@@ -366,7 +366,7 @@ AI 通过专用的 **`send_sticker` 工具**（`pkg/tools/integration/sticker.go
 
 ### 非全模态模型收到音频/视频
 
-Telegram 语音与视频会在当前轮内联为 `data:audio/...` / `data:video/...`。不支持音频/视频的模型会拒绝。
+Telegram 语音在转写服务可用时自动转写。视频和工具返回的音频仍可能以内联形式发送给模型。
 
 回退（`pkg/agent/pipeline_llm.go`）：当模型报告不支持媒体、**且该轮媒体仅含音频/视频**时，剥离媒体重试一次，并附系统提示说明附件已忽略，用户仍能得到文字回答。
 
@@ -432,6 +432,8 @@ Telegram 语音与视频会在当前轮内联为 `data:audio/...` / `data:video/
 > 并由 `TestMultiKeyRotation_EndToEnd_CandidatesFromConfig` 与
 > `TestKeyRotation_RealChain_UsesAllKeys` 两道门禁锁定。
 
+文本和视觉请求分别计数。启用密钥轮询的图片模型会先尝试额外密钥，再尝试显式配置的备用视觉模型。
+
 ### 如何验证真的轮询了
 
 轮询计数器在**长驻进程**内维护，一次性 CLI（`picoclaw agent -m`）每次都是新进程，
@@ -454,13 +456,14 @@ awk -F'	' '{print $5}' keys.log | sort | uniq -c
 Web 对话输入框现在支持任意文件（不再仅限图片）：
 
 - **图片**沿用原路径——作为多模态媒体内联（`media` 字段），行为不变。
-- **其他文件**通过新增的可选 `files` 字段以 `{filename, content_type, data}` data URL 发送，写入 `<workspace>/uploads/<messageID>/`，并以 `[file:/path]` 标签提供给模型，用 `read_file` 读取。
+- **其他文件**通过新增的可选 `files` 字段以 `{filename, content_type, data}` data URL 发送，写入 `<workspace>/uploads/<messageID>-<唯一后缀>/`，并以 `[file:/path]` 标签提供给模型，用 `read_file` 读取。
 
 设计要点：
 
 - 文件**存放在 agent 工作区内**：默认 `restrict_to_workspace` 为 `true`，若放系统临时目录，`read_file` 读不到（除非放宽沙箱）。
 - 文件写入在**发送者通过 allow-list 校验之后**才进行。
-- 文件名做净化（不含分隔符、不含 `..`）；单文件 10 MB 上限。
+- 前端单文件上限为 10 MB，后端按解码后的字节数检查 `max_media_size`。
+- 同名附件和重试的消息各自保留文件，批次写入失败会清理本批次的文件。
 - 允许「只有文件、没有文字」的消息，不会被判为空内容拒绝。
 - 不带 `files` 字段的旧 payload 行为完全不变。
 
@@ -548,7 +551,7 @@ SenseVoice Small）。除此之外：
 
 ### Telegram 哪些消息会被转写
 
-只有**语音消息**（按住说话录的那条）会自动转写。**音频文件**（上传的
+只有**语音消息**（按住说话录的那条）会自动转写，引用回复也遵循这条规则。**音频文件**（上传的
 `.mp3`/`.m4a`）不会——用户发的是音乐或录音，不是对助手说的话，因此作为普通
 附件交给模型，不浪费一次转写。
 
