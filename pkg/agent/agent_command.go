@@ -14,6 +14,7 @@ import (
 	"github.com/sipeed/picoclaw/pkg/config"
 	"github.com/sipeed/picoclaw/pkg/logger"
 	"github.com/sipeed/picoclaw/pkg/providers"
+	"github.com/sipeed/picoclaw/pkg/routing"
 )
 
 func (al *AgentLoop) handleCommand(
@@ -315,7 +316,17 @@ func (al *AgentLoop) buildCommandsRuntime(
 				return "", fmt.Errorf("model %q not found in model_list or providers", value)
 			}
 
-			nextCandidates := resolveModelCandidates(cfg, cfg.Agents.Defaults.Provider, value, agent.Fallbacks)
+			// Rebuild the chain for the selected model. The old fallback list
+			// can contain key slots and providers specific to the previous model.
+			var agentCfg *config.AgentConfig
+			for i := range cfg.Agents.List {
+				if routing.NormalizeAgentID(cfg.Agents.List[i].ID) == agent.ID {
+					agentCfg = &cfg.Agents.List[i]
+				}
+			}
+			defaults := &cfg.Agents.Defaults
+			nextFallbacks := resolveAgentFallbacks(cfg, agentCfg, defaults, value)
+			nextCandidates := resolveModelCandidates(cfg, defaults.Provider, value, nextFallbacks)
 			if len(nextCandidates) == 0 {
 				return "", fmt.Errorf("model %q did not resolve to any provider candidates", value)
 			}
@@ -362,6 +373,7 @@ func (al *AgentLoop) buildCommandsRuntime(
 			}
 			previousProviders["previous-primary"] = oldProvider
 			agent.Model = value
+			agent.Fallbacks = nextFallbacks
 			agent.Provider = nextProvider
 			agent.Candidates = nextCandidates
 			agent.CandidateProviders = nextCandidateProviders
