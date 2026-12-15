@@ -3272,3 +3272,21 @@ func testChannelsConfigWithTokens() ChannelsConfig {
 	}
 	return channels
 }
+
+// An empty list disables inherited fallbacks. Omitting the field opts back in.
+func TestAgentModelConfig_PreservesExplicitEmptyFallbacks(t *testing.T) {
+	for _, primary := range []string{"m", ""} {
+		in := AgentModelConfig{Primary: primary, Fallbacks: []string{}}
+		data, err := json.Marshal(in)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var out AgentModelConfig
+		if err := json.Unmarshal(data, &out); err != nil {
+			t.Fatal(err)
+		}
+		if out.Primary != in.Primary || out.Fallbacks == nil || len(out.Fallbacks) != 0 {
+			t.Errorf("empty fallback override lost in %s", data)
+		}
+	}
+}
