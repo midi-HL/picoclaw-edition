@@ -1472,7 +1472,8 @@ func TestTelegramQuotedContent_IncludesVoiceMarkerAlongsideCaption(t *testing.T)
 		},
 	}
 
-	assert.Equal(t, "listen to this\n[voice]", telegramQuotedContent(msg))
+	parts := collectTelegramQuotedParts(msg, func(_, _, _, _ string) string { return "ref" })
+	assert.Equal(t, []string{"listen to this", "[voice]"}, parts.content)
 }
 
 func TestQuotedTelegramMediaRefs_ResolvesQuotedAudioInOrder(t *testing.T) {
@@ -1483,7 +1484,7 @@ func TestQuotedTelegramMediaRefs_ResolvesQuotedAudioInOrder(t *testing.T) {
 
 	var calls []string
 	var sources []string
-	refs := quotedTelegramMediaRefs(msg, func(fileID, ext, filename, source string) string {
+	parts := collectTelegramQuotedParts(msg, func(fileID, ext, filename, source string) string {
 		sources = append(sources, source)
 		calls = append(calls, fileID+"|"+ext+"|"+filename)
 		return "ref://" + filename
@@ -1495,7 +1496,23 @@ func TestQuotedTelegramMediaRefs_ResolvesQuotedAudioInOrder(t *testing.T) {
 		[]string{"voice-file|.ogg|voice.ogg", "audio-file|.mp3|audio.mp3"},
 		calls,
 	)
-	assert.Equal(t, []string{"ref://voice.ogg", "ref://audio.mp3"}, refs)
+	assert.Equal(t, []string{"ref://voice.ogg", "ref://audio.mp3"}, parts.mediaPaths)
+	assert.Equal(t, []string{"[voice]", "[audio]"}, parts.content)
+}
+
+func TestUnavailableQuotedMediaDoesNotConsumeReplyPlaceholders(t *testing.T) {
+	reply := &telego.Message{
+		From:     &telego.User{FirstName: "Bob"},
+		Voice:    &telego.Voice{FileID: "missing"},
+		Audio:    &telego.Audio{FileID: "missing"},
+		Document: &telego.Document{},
+		Photo:    []telego.PhotoSize{{}},
+	}
+	parts := collectTelegramQuotedParts(reply, func(_, _, _, _ string) string { return "" })
+	require.Empty(t, parts.mediaPaths)
+	ch := &TelegramChannel{}
+	got := ch.prependTelegramQuotedReply("[voice]", reply, parts.content)
+	assert.Equal(t, "[quoted user message from Bob]: [quoted photo]\n[voice unavailable]\n[audio unavailable]\n[quoted file]\n\n[voice]", got)
 }
 
 func TestHandleMessage_EmptyContent_Ignored(t *testing.T) {

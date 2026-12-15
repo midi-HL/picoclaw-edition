@@ -1207,7 +1207,7 @@ func (c *TelegramChannel) handleMessages(ctx context.Context, messages []*telego
 	// Helper to register a local file with the media store. An optional source
 	// can be supplied to tag special media (e.g. stickers).
 	storeMedia := func(localPath, filename string, source ...string) string {
-		src := "telegram"
+		src := media.SourceTelegram
 		if len(source) > 0 && strings.TrimSpace(source[0]) != "" {
 			src = source[0]
 		}
@@ -1285,7 +1285,7 @@ func (c *TelegramChannel) handleMessages(ctx context.Context, messages []*telego
 	}
 
 	if message.ReplyToMessage != nil {
-		quotedMedia := quotedTelegramMediaRefs(
+		quoted := collectTelegramQuotedParts(
 			message.ReplyToMessage,
 			func(fileID, ext, filename, source string) string {
 				localPath := c.downloadFile(ctx, fileID, ext)
@@ -1295,10 +1295,10 @@ func (c *TelegramChannel) handleMessages(ctx context.Context, messages []*telego
 				return storeMedia(localPath, filename, source)
 			},
 		)
-		if len(quotedMedia) > 0 {
-			mediaPaths = append(quotedMedia, mediaPaths...)
+		if len(quoted.mediaPaths) > 0 {
+			mediaPaths = append(quoted.mediaPaths, mediaPaths...)
 		}
-		content = c.prependTelegramQuotedReply(content, message.ReplyToMessage)
+		content = c.prependTelegramQuotedReply(content, message.ReplyToMessage, quoted.content)
 	}
 
 	// For forum topics, embed the thread ID as "chatID/threadID" so replies
@@ -1525,8 +1525,8 @@ func lookupStickerFuzzy(store *sticker.Store, id string) (sticker.StickerItem, b
 	return sticker.StickerItem{}, false
 }
 
-func (c *TelegramChannel) prependTelegramQuotedReply(content string, reply *telego.Message) string {
-	quoted := strings.TrimSpace(telegramQuotedContent(reply))
+func (c *TelegramChannel) prependTelegramQuotedReply(content string, reply *telego.Message, parts []string) string {
+	quoted := strings.TrimSpace(strings.Join(parts, "\n"))
 	if quoted == "" {
 		return content
 	}
@@ -1590,55 +1590,45 @@ func telegramQuotedAuthor(message *telego.Message) string {
 	return "unknown"
 }
 
-func telegramQuotedContent(message *telego.Message) string {
-	if message == nil {
-		return ""
-	}
-
-	var parts []string
-	if text := strings.TrimSpace(message.Text); text != "" {
-		parts = append(parts, text)
-	}
-	if caption := strings.TrimSpace(message.Caption); caption != "" {
-		parts = append(parts, caption)
-	}
-	switch {
-	case len(message.Photo) > 0:
-		parts = append(parts, "[image: photo]")
-	}
-	switch {
-	case message.Voice != nil:
-		parts = append(parts, "[voice]")
-	case message.Audio != nil:
-		parts = append(parts, "[audio]")
-	}
-	if message.Document != nil {
-		parts = append(parts, "[file]")
-	}
-
-	return strings.Join(parts, "\n")
-}
-
-func quotedTelegramMediaRefs(
+// Only emit a replaceable placeholder when its matching ref is available.
+// Otherwise the next attachment in the reply would be bound to the quote.
+func collectTelegramQuotedParts(
 	message *telego.Message,
 	resolve func(fileID, ext, filename, source string) string,
-) []string {
-	if message == nil || resolve == nil {
-		return nil
+) telegramMessageParts {
+	var parts telegramMessageParts
+	if message == nil {
+		return parts
 	}
-
-	var refs []string
+	if text := strings.TrimSpace(message.Text); text != "" {
+		parts.content = append(parts.content, text)
+	}
+	if caption := strings.TrimSpace(message.Caption); caption != "" {
+		parts.content = append(parts.content, caption)
+	}
+	if len(message.Photo) > 0 {
+		parts.content = append(parts.content, "[quoted photo]")
+	}
 	if message.Voice != nil {
 		if ref := resolve(message.Voice.FileID, ".ogg", "voice.ogg", media.SourceTelegramVoice); ref != "" {
-			refs = append(refs, ref)
+			parts.mediaPaths = append(parts.mediaPaths, ref)
+			parts.content = append(parts.content, "[voice]")
+		} else {
+			parts.content = append(parts.content, "[voice unavailable]")
 		}
 	}
 	if message.Audio != nil {
 		if ref := resolve(message.Audio.FileID, ".mp3", "audio.mp3", media.SourceTelegramAudio); ref != "" {
-			refs = append(refs, ref)
+			parts.mediaPaths = append(parts.mediaPaths, ref)
+			parts.content = append(parts.content, "[audio]")
+		} else {
+			parts.content = append(parts.content, "[audio unavailable]")
 		}
 	}
-	return refs
+	if message.Document != nil {
+		parts.content = append(parts.content, "[quoted file]")
+	}
+	return parts
 }
 
 func (c *TelegramChannel) downloadPhoto(ctx context.Context, fileID string) string {

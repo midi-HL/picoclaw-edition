@@ -12,6 +12,19 @@ import (
 	"github.com/sipeed/picoclaw/pkg/utils"
 )
 
+func shouldTranscribeAudio(meta media.MediaMeta) bool {
+	// Telegram distinguishes voice notes from tracks and documents. A
+	// recording sent as a document can still have an audio file extension.
+	switch meta.Source {
+	case media.SourceTelegramVoice:
+		return true
+	case media.SourceTelegramAudio, media.SourceTelegram:
+		return false
+	default:
+		return utils.IsAudioFile(meta.Filename, meta.ContentType)
+	}
+}
+
 func (al *AgentLoop) transcribeAudioInMessage(ctx context.Context, msg bus.InboundMessage) (bus.InboundMessage, bool) {
 	if al.mediaStore == nil || len(msg.Media) == 0 {
 		return msg, false
@@ -26,7 +39,7 @@ func (al *AgentLoop) transcribeAudioInMessage(ctx context.Context, msg bus.Inbou
 		hasAudio := false
 		for _, ref := range msg.Media {
 			if _, meta, err := al.mediaStore.ResolveWithMeta(ref); err == nil {
-				if meta.Source != media.SourceTelegramAudio && utils.IsAudioFile(meta.Filename, meta.ContentType) {
+				if shouldTranscribeAudio(meta) {
 					hasAudio = true
 					break
 				}
@@ -64,17 +77,7 @@ func (al *AgentLoop) transcribeAudioInMessage(ctx context.Context, msg bus.Inbou
 			keptMedia = append(keptMedia, ref)
 			continue
 		}
-		if !utils.IsAudioFile(meta.Filename, meta.ContentType) {
-			keptMedia = append(keptMedia, ref)
-			continue
-		}
-		// Only *voice messages* are transcribed automatically.
-		//
-		// A Telegram "audio" attachment is an uploaded music track / recording,
-		// not something the user said to the assistant. Transcribing it wastes
-		// time and surprises the user. Media without an explicit source keeps the
-		// old behaviour so other channels are unaffected.
-		if meta.Source == media.SourceTelegramAudio {
+		if !shouldTranscribeAudio(meta) {
 			keptMedia = append(keptMedia, ref)
 			continue
 		}
@@ -82,8 +85,10 @@ func (al *AgentLoop) transcribeAudioInMessage(ctx context.Context, msg bus.Inbou
 			annotation = audioAnnotationRe
 		}
 		result, err := al.transcriber.Transcribe(ctx, path)
-		if err != nil {
-			logger.WarnCF("voice", "Transcription failed", map[string]any{"ref": ref, "error": err})
+		if err != nil || result == nil || strings.TrimSpace(result.Text) == "" {
+			if err != nil {
+				logger.WarnCF("voice", "Transcription failed", map[string]any{"ref": ref, "error": err})
+			}
 			transcriptions = append(transcriptions, "")
 			keptMedia = append(keptMedia, ref)
 			continue
@@ -106,7 +111,9 @@ func (al *AgentLoop) transcribeAudioInMessage(ctx context.Context, msg bus.Inbou
 		text := transcriptions[idx]
 		idx++
 		if text == "" {
-			return "[系统提示：用户发送了一条语音，但语音转写失败（可能是 ASR 服务未就绪或音频格式不支持）。请如实告知用户转写失败，并建议重发或改用文字。]"
+			// Keep the placeholder for the retained ref. Otherwise its path
+			// would replace the next attachment in a mixed or quoted turn.
+			return match + " [系统提示：用户发送了一条语音，但语音转写失败（可能是 ASR 服务未就绪或音频格式不支持）。请如实告知用户转写失败，并建议重发或改用文字。]"
 		}
 		// IMPORTANT: this is TRANSCRIBED TEXT, not a file path. Use a distinct
 		// marker so the model never mistakes it for `[voice:/path]` and tries to

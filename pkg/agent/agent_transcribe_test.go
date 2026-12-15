@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -11,6 +12,7 @@ import (
 	"github.com/sipeed/picoclaw/pkg/bus"
 	"github.com/sipeed/picoclaw/pkg/config"
 	"github.com/sipeed/picoclaw/pkg/media"
+	"github.com/sipeed/picoclaw/pkg/providers"
 )
 
 // Regression guard: a successful transcription must NOT be written back into a
@@ -91,11 +93,21 @@ func TestTranscribeAudioInMessage_SkipsTelegramAudioFiles(t *testing.T) {
 	}
 }
 
-type countingTranscriber struct{ calls int }
+type countingTranscriber struct {
+	calls int
+	err   error
+	blank bool
+}
 
 func (c *countingTranscriber) Name() string { return "counting" }
 func (c *countingTranscriber) Transcribe(_ context.Context, _ string) (*asr.TranscriptionResponse, error) {
 	c.calls++
+	if c.err != nil {
+		return nil, c.err
+	}
+	if c.blank {
+		return &asr.TranscriptionResponse{Text: " \t\n"}, nil
+	}
 	return &asr.TranscriptionResponse{Text: "x"}, nil
 }
 
@@ -127,5 +139,62 @@ func TestTranscribeQuotedAudioThenVoice(t *testing.T) {
 	got, hadAudio := al.transcribeAudioInMessage(context.Background(), mixed)
 	if !hadAudio || tr.calls != 1 || got.Content != "[quoted message]: [audio]\n[语音转写] x" || len(got.Media) != 1 || got.Media[0] != song {
 		t.Fatalf("voice transcript attached to wrong media: %q %v, calls=%d", got.Content, got.Media, tr.calls)
+	}
+}
+
+func TestTelegramQuotedVoiceAndAttachments(t *testing.T) {
+	store := media.NewFileMediaStore()
+	dir := t.TempDir()
+	register := func(name, source, mime string) string {
+		t.Helper()
+		path := filepath.Join(dir, name)
+		if err := os.WriteFile(path, []byte("audio"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		ref, err := store.Store(path, media.MediaMeta{Filename: name, Source: source, ContentType: mime}, "scope")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return ref
+	}
+	voice := register("voice.ogg", media.SourceTelegramVoice, "audio/ogg")
+	song := register("music.m4a", media.SourceTelegramAudio, "video/mp4")
+	doc := register("recording.ogg", media.SourceTelegram, "audio/ogg")
+	voiceTag := "[audio:" + filepath.Join(dir, "voice.ogg") + "]"
+	songTag := "[audio:" + filepath.Join(dir, "music.m4a") + "]"
+	docTag := "[file:" + filepath.Join(dir, "recording.ogg") + "]"
+	for _, tc := range []struct {
+		name            string
+		transcriber     *countingTranscriber
+		body, ref, want string
+		failed          bool
+	}{
+		{"document", &countingTranscriber{}, "[file]", doc, docTag, false},
+		{"failed_with_document", &countingTranscriber{err: errors.New("ASR offline")}, "[file]", doc, docTag, true},
+		{"failed_with_music", &countingTranscriber{err: errors.New("ASR offline")}, "[audio]", song, songTag, true},
+		{"blank_with_music", &countingTranscriber{blank: true}, "[audio]", song, songTag, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			al := &AgentLoop{mediaStore: store, cfg: &config.Config{}, transcriber: tc.transcriber}
+			got, _ := al.transcribeAudioInMessage(context.Background(), bus.InboundMessage{
+				Content: "quote [voice]\n\n" + tc.body, Media: []string{voice, tc.ref},
+			})
+			msg := resolveMediaRefs([]providers.Message{{Role: "user", Content: got.Content, Media: got.Media}}, store, 1024, 0)[0]
+			quote, body, _ := strings.Cut(msg.Content, "\n\n")
+			if len(msg.Media) != 0 || tc.transcriber.calls != 1 || body != tc.want {
+				t.Fatalf("unexpected media or ASR calls: %q, inline=%d, calls=%d", msg.Content, len(msg.Media), tc.transcriber.calls)
+			}
+			if tc.failed {
+				if !strings.HasPrefix(quote, "quote "+voiceTag+" ") || !strings.Contains(quote, "语音转写失败") {
+					t.Fatalf("lost voice path or failure notice in quote: %q", quote)
+				}
+			} else if quote != "quote [语音转写] x" {
+				t.Fatalf("unexpected quoted transcription: %q", quote)
+			}
+		})
+	}
+	al := &AgentLoop{mediaStore: store}
+	if _, hadVoice := al.transcribeAudioInMessage(context.Background(), bus.InboundMessage{Content: "[file]", Media: []string{doc}}); hadVoice {
+		t.Fatal("audio documents should not trigger a missing-ASR notice")
 	}
 }

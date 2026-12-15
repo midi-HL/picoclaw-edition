@@ -32,6 +32,10 @@ type MediaMeta struct {
 	CleanupPolicy CleanupPolicy // defaults to CleanupPolicyDeleteOnCleanup
 }
 
+// SourceTelegram marks ordinary attachments, including files sent as documents.
+// Voice messages and music have distinct sources below.
+const SourceTelegram = "telegram"
+
 // SourceTelegramSticker marks Telegram sticker media. Unlike regular user
 // images (which are exposed to the model as path tags so it can load them on
 // demand), stickers are small and meant to be perceived directly, so the agent

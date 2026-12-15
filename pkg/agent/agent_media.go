@@ -18,6 +18,7 @@ import (
 	"github.com/sipeed/picoclaw/pkg/logger"
 	"github.com/sipeed/picoclaw/pkg/media"
 	"github.com/sipeed/picoclaw/pkg/providers"
+	"github.com/sipeed/picoclaw/pkg/utils"
 )
 
 // genericPlaceholderRegex matches generic media placeholders emitted by various
@@ -129,6 +130,21 @@ func resolveMediaRefs(
 			}
 
 			mime := detectMIME(localPath, meta)
+			// Prefer Telegram's attachment type to ambiguous container formats.
+			// An M4A can be detected as video/mp4; never inline it as video.
+			if m.Role == "user" {
+				switch meta.Source {
+				case media.SourceTelegramVoice, media.SourceTelegramAudio:
+					pathTags = append(pathTags, "[audio:"+localPath+"]")
+					continue
+				case media.SourceTelegram:
+					if utils.IsAudioFile(meta.Filename, mime) {
+						// Audio sent as a document has a [file] placeholder.
+						pathTags = append(pathTags, "[file:"+localPath+"]")
+						continue
+					}
+				}
+			}
 			pathTags = append(pathTags, buildPathTag(mime, localPath))
 
 			if m.Role == "tool" && idx >= currentTurnStart {
